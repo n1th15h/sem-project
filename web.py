@@ -4,7 +4,7 @@ import numpy as np
 import yfinance as yf 
 import seaborn as sns
 import matplotlib.dates as mdates
-from tensorflow.keras.models import load_model
+from tensorflow.keras.models import load_model as keras_load_model
 import math 
 from datetime import date, timedelta, datetime 
 from pandas.plotting import register_matplotlib_converters 
@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates 
 from sklearn.metrics import mean_absolute_error, mean_squared_error 
 from tensorflow.keras import Sequential 
-from tensorflow.keras.layers import LSTM, Dense, Dropout 
+from tensorflow.keras.layers import GRU, LSTM, Dense, Dropout
 from tensorflow.keras.callbacks import EarlyStopping 
 from sklearn.preprocessing import RobustScaler, MinMaxScaler 
 import tensorflow as tf
@@ -27,6 +27,37 @@ time_intervalss=["Daily","15 minutes"]
 
 period = "60d"
 interval = "15m"
+FEATURES = ['Open','High','Low','Close','Adj Close','Volume']
+
+# The saved models come from Keras 2.12, whose RNN layers stored a `time_major`
+# setting that Keras 3 rejects. It is always False here, so it is safe to drop.
+class LegacyLSTM(LSTM):
+    def __init__(self, *args, time_major=False, **kwargs):
+        super().__init__(*args, **kwargs)
+
+class LegacyGRU(GRU):
+    def __init__(self, *args, time_major=False, **kwargs):
+        super().__init__(*args, **kwargs)
+
+def load_model(path):
+    return keras_load_model(path, custom_objects={'LSTM': LegacyLSTM, 'GRU': LegacyGRU}, compile=False)
+
+# plot_model finds the target column by position, so the columns must be in FEATURES order.
+def download_prices(ticker, *args, **kwargs):
+    df = yf.download(ticker, *args, auto_adjust=False, multi_level_index=False, **kwargs)
+    if df is None or df.empty:
+        st.error(f'Yahoo Finance returned no data for {ticker}. Please try again in a few minutes.')
+        st.stop()
+    return df[FEATURES]
+
+def summarize_model(model):
+    return pd.DataFrame({
+        'Layer': [layer.name for layer in model.layers],
+        'Type': [type(layer).__name__.replace('Legacy', '') for layer in model.layers],
+        'Output Shape': [str(layer.output.shape) for layer in model.layers],
+        'Param #': [layer.count_params() for layer in model.layers],
+    })
+
 ##claulte return for sccaling  the close fdor different stocks
 def retrn(df):
     r1=df.pct_change()
@@ -35,7 +66,6 @@ def retrn(df):
     return cumr
 
 def plot_model(model,df,stocks,Price) :
-    FEATURES = ['Open','High','Low','Close','Adj Close','Volume']
     data = pd.DataFrame(df)
     data_filtered = data[FEATURES]
 # We add a prediction column and set dummy values to prepare the data for scaling
@@ -148,7 +178,7 @@ def plot_model(model,df,stocks,Price) :
     pred_price_scaled = model.predict(np.array(X_test_new).reshape(5,50,6))
     pred_price_unscaled = scaler_pred.inverse_transform(pred_price_scaled.reshape(-1, 1))
     
-    price_today = np.round(new_df[Price][-1], 2)
+    price_today = np.round(new_df[Price].iloc[-1], 2)
     predicted_price = np.round(pred_price_unscaled.ravel()[0], 2)
     change_percent = np.round(100 - (price_today * 100)/predicted_price, 2)
     
@@ -229,9 +259,9 @@ elif section == 'Analysis':
         #df=yf.download(dropdown,start,end)['Adj Close']
         st.header('Returns of {}'.format(dropdown))
         if time_interval == '15 MINUTES' :
-            df=retrn(yf.download(dropdown,period='60d',interval='15m')['Adj Close'])
+            df=retrn(yf.download(dropdown,period='60d',interval='15m',auto_adjust=False)['Adj Close'])
         elif time_interval == 'DAILY' :
-            df=retrn(yf.download(dropdown,start_date ,end_date )['Adj Close'])
+            df=retrn(yf.download(dropdown,start_date ,end_date ,auto_adjust=False)['Adj Close'])
         st.line_chart(df)
         
         
@@ -258,7 +288,7 @@ elif section == 'Analysis':
 #1         
     if time_interval2 == "Daily" and stocks =="HDFCBANK.NS" and price == "Adj Close" and models == "CNN-LSTM":
         M=load_model("MODELS/cnn_hdfc_adj(D).h5")
-        DF=yf.download(stocks,start,end)
+        DF=download_prices(stocks,start,end)
         fig,valid,MAE,MAPE,MDAPE,final= plot_model(M, DF, stocks, price)
         st.pyplot(fig)
         #st.line_chart(valid)
@@ -266,59 +296,47 @@ elif section == 'Analysis':
         num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
         selected_rows = valid.tail(num_rows)
         st.dataframe(selected_rows)
-        summary = []
-        M.summary(print_fn=lambda x: summary.append(x))
-        # Convert the summary to a DataFrame
-        df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+        df_summary = summarize_model(M)
         st.subheader('Model Parameters')
         st.dataframe(df_summary)
         
 #2   
     if time_interval2 == "Daily" and stocks =="TCS.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_tcs_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final= plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 #3
     if time_interval2 == "Daily" and stocks =="POWERGRID.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_powergrid_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
  #4
     if time_interval2 == "Daily" and stocks =="BAJAJ-AUTO.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_bajaj_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid,MAE,MAPE,MDAPE ,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
           
@@ -326,195 +344,159 @@ elif section == 'Analysis':
 #5         
     if time_interval2 == "Daily" and stocks =="HDFCBANK.NS" and price == "Close" and models == "CNN-LSTM":
         M=load_model("MODELS/cnn_hdfc_clo(D).h5")
-        DF=yf.download(stocks,start,end)
+        DF=download_prices(stocks,start,end)
         fig ,valid ,MAE,MAPE,MDAPE,final= plot_model(M, DF, stocks, price)
         st.pyplot(fig) 
         st.subheader('Residuals obtained for Test data')
         num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
         selected_rows = valid.tail(num_rows)
         st.dataframe(selected_rows)
-        summary = []
-        M.summary(print_fn=lambda x: summary.append(x))
-        # Convert the summary to a DataFrame
-        df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+        df_summary = summarize_model(M)
         st.subheader('Model Parameters')
         st.dataframe(df_summary)
 #6  
     if time_interval2 == "Daily" and stocks =="TCS.NS" and price == "Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_tcs_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig)
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 #7
     if time_interval2 == "Daily" and stocks =="POWERGRID.NS" and price == "Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_powergrid_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid ,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
  #8
     if time_interval2 == "Daily" and stocks =="BAJAJ-AUTO.NS" and price == "Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_bajaj_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig)
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 
 #9         
     if time_interval2 == "15 minutes" and stocks =="HDFCBANK.NS" and price == "Adj Close" and models == "CNN-LSTM":
         M=load_model("MODELS/cnn_hdfc_adj(15m).h5")
-        DF=yf.download(stocks,period='60d',interval='15m')
+        DF=download_prices(stocks,period='60d',interval='15m')
         fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
         st.pyplot(fig)
         st.subheader('Residuals obtained for Test data')
         num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
         selected_rows = valid.tail(num_rows)
         st.dataframe(selected_rows)
-        summary = []
-        M.summary(print_fn=lambda x: summary.append(x))
-        # Convert the summary to a DataFrame
-        df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+        df_summary = summarize_model(M)
         st.subheader('Model Parameters')
         st.dataframe(df_summary)
 #10   
     if time_interval2 == "15 minutes" and stocks =="TCS.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_tcs_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig)
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 #11
     if time_interval2 == "15 minutes" and stocks =="POWERGRID.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_powergrid_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
  #12
     if time_interval2 == "15 minutes" and stocks =="BAJAJ-AUTO.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_bajaj_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig ,valid,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 #GRU
 #1         
     if time_interval2 == "Daily" and stocks =="HDFCBANK.NS" and price == "Adj Close" and models == "GRU":
         M=load_model("MODELS/GRU_hdfc_adj(D).h5")
-        DF=yf.download(stocks,start,end)
+        DF=download_prices(stocks,start,end)
         fig,valid,MAE,MAPE,MDAPE,final  = plot_model(M, DF, stocks, price)
         st.pyplot(fig)
         st.subheader('Residuals obtained for Test data')
         num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
         selected_rows = valid.tail(num_rows)
         st.dataframe(selected_rows)
-        summary = []
-        M.summary(print_fn=lambda x: summary.append(x))
-        # Convert the summary to a DataFrame
-        df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+        df_summary = summarize_model(M)
         st.subheader('Model Parameters')
         st.dataframe(df_summary)
 #2   
     if time_interval2 == "Daily" and stocks =="TCS.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_tcs_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid,MAE,MAPE,MDAPE,final  = plot_model(M, DF, stocks, price)
           st.pyplot(fig)  
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 #3
     if time_interval2 == "Daily" and stocks =="POWERGRID.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_powergrid_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
  #4
     if time_interval2 == "Daily" and stocks =="BAJAJ-AUTO.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_bajaj_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig)
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
            
@@ -522,130 +504,106 @@ elif section == 'Analysis':
 #5         
     if time_interval2 == "Daily" and stocks =="HDFCBANK.NS" and price == "Close" and models == "GRU":
         M=load_model("MODELS/GRU_hdfc_clo(D).h5")
-        DF=yf.download(stocks,start,end)
+        DF=download_prices(stocks,start,end)
         fig,valid,MAE,MAPE,MDAPE ,final = plot_model(M, DF, stocks, price)
         st.pyplot(fig)
         st.subheader('Residuals obtained for Test data')
         num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
         selected_rows = valid.tail(num_rows)
         st.dataframe(selected_rows)
-        summary = []
-        M.summary(print_fn=lambda x: summary.append(x))
-        # Convert the summary to a DataFrame
-        df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+        df_summary = summarize_model(M)
         st.subheader('Model Parameters')
         st.dataframe(df_summary)
 #6  
     if time_interval2 == "Daily" and stocks =="TCS.NS" and price == "Close" and models == "GRU":
           M=load_model("MODELS/GRU_tcs_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid,MAE,MAPE,MDAPE,final  = plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 #7
     if time_interval2 == "Daily" and stocks =="POWERGRID.NS" and price == "Close" and models == "GRU":
           M=load_model("MODELS/GRU_powergrid_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid ,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig)
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
  #8
     if time_interval2 == "Daily" and stocks =="BAJAJ-AUTO.NS" and price == "Close" and models == "GRU":
           M=load_model("MODELS/GRU_bajaj_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid,MAE,MAPE,MDAPE ,final = plot_model(M, DF, stocks, price)
           st.pyplot(fig)
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 
 #9         
     if time_interval2 == "15 minutes" and stocks =="HDFCBANK.NS" and price == "Adj Close" and models == "GRU":
         M=load_model("MODELS/GRU_hdfc_adj(15m).h5")
-        DF=yf.download(stocks,period='60d',interval='15m')
+        DF=download_prices(stocks,period='60d',interval='15m')
         fig,valid,MAE,MAPE,MDAPE,final  = plot_model(M, DF, stocks, price)
         st.pyplot(fig) 
         st.subheader('Residuals obtained for Test data')
         num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
         selected_rows = valid.tail(num_rows)
         st.dataframe(selected_rows)
-        summary = []
-        M.summary(print_fn=lambda x: summary.append(x))
-        # Convert the summary to a DataFrame
-        df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+        df_summary = summarize_model(M)
         st.subheader('Model Parameters')
         st.dataframe(df_summary)
 #10   
     if time_interval2 == "15 minutes" and stocks =="TCS.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_tcs_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig,valid ,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 #11
     if time_interval2 == "15 minutes" and stocks =="POWERGRID.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_powergrid_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig ,valid ,MAE,MAPE,MDAPE,final= plot_model(M, DF, stocks, price)
           st.pyplot(fig) 
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
  #12
     if time_interval2 == "15 minutes" and stocks =="BAJAJ-AUTO.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_bajaj_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig ,valid,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.pyplot(fig)  
           st.subheader('Residuals obtained for Test data')
           num_rows = st.slider("Number of last rows to display from the table", min_value=1, max_value=len(valid), value=10)
           selected_rows = valid.tail(num_rows)
           st.dataframe(selected_rows)
-          summary = []
-          M.summary(print_fn=lambda x: summary.append(x))
-          # Convert the summary to a DataFrame
-          df_summary = pd.read_csv(io.StringIO('\n'.join(summary[1:])), sep=r'\s{2,}', engine='python')
+          df_summary = summarize_model(M)
           st.subheader('Model Parameters')
           st.dataframe(df_summary)
 
@@ -670,7 +628,7 @@ elif section == 'Prediction':
  #1       
     if time_interval2 == "Daily" and stocks =="HDFCBANK.NS" and price == "Adj Close" and models == "CNN-LSTM":
         M=load_model("MODELS/cnn_hdfc_adj(D).h5")
-        DF=yf.download(stocks,start,end)
+        DF=download_prices(stocks,start,end)
         fig,valid,MAE,MAPE,MDAPE,final= plot_model(M, DF, stocks, price)
         st.subheader(f'Predictions from {models} Model for next 5 days')
         if __name__ == "__main__":
@@ -690,7 +648,7 @@ elif section == 'Prediction':
 #2   
     if time_interval2 == "Daily" and stocks =="TCS.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_tcs_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final= plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -708,7 +666,7 @@ elif section == 'Prediction':
 #3
     if time_interval2 == "Daily" and stocks =="POWERGRID.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_powergrid_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -726,7 +684,7 @@ elif section == 'Prediction':
  #4
     if time_interval2 == "Daily" and stocks =="BAJAJ-AUTO.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_bajaj_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid,MAE,MAPE,MDAPE ,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -746,7 +704,7 @@ elif section == 'Prediction':
 #5         
     if time_interval2 == "Daily" and stocks =="HDFCBANK.NS" and price == "Close" and models == "CNN-LSTM":
         M=load_model("MODELS/cnn_hdfc_clo(D).h5")
-        DF=yf.download(stocks,start,end)
+        DF=download_prices(stocks,start,end)
         fig ,valid ,MAE,MAPE,MDAPE,final= plot_model(M, DF, stocks, price)
         st.subheader(f'Predictions from {models} Model for next 5 days')
         if __name__ == "__main__":
@@ -764,7 +722,7 @@ elif section == 'Prediction':
 #6  
     if time_interval2 == "Daily" and stocks =="TCS.NS" and price == "Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_tcs_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -782,7 +740,7 @@ elif section == 'Prediction':
 #7
     if time_interval2 == "Daily" and stocks =="POWERGRID.NS" and price == "Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_powergrid_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid ,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -800,7 +758,7 @@ elif section == 'Prediction':
  #8
     if time_interval2 == "Daily" and stocks =="BAJAJ-AUTO.NS" and price == "Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_bajaj_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -819,7 +777,7 @@ elif section == 'Prediction':
 #9         
     if time_interval2 == "15 minutes" and stocks =="HDFCBANK.NS" and price == "Adj Close" and models == "CNN-LSTM":
         M=load_model("MODELS/cnn_hdfc_adj(15m).h5")
-        DF=yf.download(stocks,period='60d',interval='15m')
+        DF=download_prices(stocks,period='60d',interval='15m')
         fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
         st.subheader(f'Predictions from {models} Model')
         if __name__ == "__main__":
@@ -837,7 +795,7 @@ elif section == 'Prediction':
 #10   
     if time_interval2 == "15 minutes" and stocks =="TCS.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_tcs_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig,valid,MAE,MAPE,MDAPE,final  = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model')
           if __name__ == "__main__":
@@ -855,7 +813,7 @@ elif section == 'Prediction':
 #11
     if time_interval2 == "15 minutes" and stocks =="POWERGRID.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_powergrid_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model')
           if __name__ == "__main__":
@@ -873,7 +831,7 @@ elif section == 'Prediction':
  #12
     if time_interval2 == "15 minutes" and stocks =="BAJAJ-AUTO.NS" and price == "Adj Close" and models == "CNN-LSTM":
           M=load_model("MODELS/cnn_bajaj_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model')
           if __name__ == "__main__":
@@ -892,7 +850,7 @@ elif section == 'Prediction':
 #1         
     if time_interval2 == "Daily" and stocks =="HDFCBANK.NS" and price == "Adj Close" and models == "GRU":
         M=load_model("MODELS/GRU_hdfc_adj(D).h5")
-        DF=yf.download(stocks,start,end)
+        DF=download_prices(stocks,start,end)
         fig,valid,MAE,MAPE,MDAPE,final  = plot_model(M, DF, stocks, price)
         st.subheader(f'Predictions from {models} Model for next 5 days')
         if __name__ == "__main__":
@@ -910,7 +868,7 @@ elif section == 'Prediction':
 #2   
     if time_interval2 == "Daily" and stocks =="TCS.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_tcs_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid,MAE,MAPE,MDAPE,final  = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -928,7 +886,7 @@ elif section == 'Prediction':
 #3
     if time_interval2 == "Daily" and stocks =="POWERGRID.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_powergrid_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -946,7 +904,7 @@ elif section == 'Prediction':
  #4
     if time_interval2 == "Daily" and stocks =="BAJAJ-AUTO.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_bajaj_adj(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig ,valid,MAE,MAPE,MDAPE,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -966,7 +924,7 @@ elif section == 'Prediction':
 #5         
     if time_interval2 == "Daily" and stocks =="HDFCBANK.NS" and price == "Close" and models == "GRU":
         M=load_model("MODELS/GRU_hdfc_clo(D).h5")
-        DF=yf.download(stocks,start,end)
+        DF=download_prices(stocks,start,end)
         fig,valid,MAE,MAPE,MDAPE ,final = plot_model(M, DF, stocks, price)
         st.subheader(f'Predictions from {models} Model for next 5 days')
         if __name__ == "__main__":
@@ -984,7 +942,7 @@ elif section == 'Prediction':
 #6  
     if time_interval2 == "Daily" and stocks =="TCS.NS" and price == "Close" and models == "GRU":
           M=load_model("MODELS/GRU_tcs_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid,MAE,MAPE,MDAPE ,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -1002,7 +960,7 @@ elif section == 'Prediction':
 #7
     if time_interval2 == "Daily" and stocks =="POWERGRID.NS" and price == "Close" and models == "GRU":
           M=load_model("MODELS/GRU_powergrid_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid ,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -1020,7 +978,7 @@ elif section == 'Prediction':
  #8
     if time_interval2 == "Daily" and stocks =="BAJAJ-AUTO.NS" and price == "Close" and models == "GRU":
           M=load_model("MODELS/GRU_bajaj_clo(D).h5")
-          DF=yf.download(stocks,start,end)
+          DF=download_prices(stocks,start,end)
           fig,valid,MAE,MAPE,MDAPE ,final = plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model for next 5 days')
           if __name__ == "__main__":
@@ -1039,7 +997,7 @@ elif section == 'Prediction':
 #9         
     if time_interval2 == "15 minutes" and stocks =="HDFCBANK.NS" and price == "Adj Close" and models == "GRU":
         M=load_model("MODELS/GRU_hdfc_adj(15m).h5")
-        DF=yf.download(stocks,period='60d',interval='15m')
+        DF=download_prices(stocks,period='60d',interval='15m')
         fig,valid,MAE,MAPE,MDAPE,final  = plot_model(M, DF, stocks, price)
         st.subheader(f'Predictions from {models} Model')
         if __name__ == "__main__":
@@ -1057,7 +1015,7 @@ elif section == 'Prediction':
 #10   
     if time_interval2 == "15 minutes" and stocks =="TCS.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_tcs_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig,valid ,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model')
           if __name__ == "__main__":
@@ -1075,7 +1033,7 @@ elif section == 'Prediction':
 #11
     if time_interval2 == "15 minutes" and stocks =="POWERGRID.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_powergrid_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig ,valid ,MAE,MAPE,MDAPE,final= plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model')
           if __name__ == "__main__":
@@ -1094,7 +1052,7 @@ elif section == 'Prediction':
  #12
     if time_interval2 == "15 minutes" and stocks =="BAJAJ-AUTO.NS" and price == "Adj Close" and models == "GRU":
           M=load_model("MODELS/GRU_bajaj_adj(15m).h5")
-          DF=yf.download(stocks,period='60d',interval='15m')
+          DF=download_prices(stocks,period='60d',interval='15m')
           fig ,valid,MAE,MAPE,MDAPE ,final= plot_model(M, DF, stocks, price)
           st.subheader(f'Predictions from {models} Model')
           if __name__ == "__main__":

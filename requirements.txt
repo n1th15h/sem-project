@@ -5,4 +5,4 @@ scikit_learn
 seaborn
 streamlit
 tensorflow
-yfinance==0.2.22
+yfinance==1.9.0
